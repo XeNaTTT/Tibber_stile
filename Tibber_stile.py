@@ -2441,9 +2441,6 @@ def draw_two_day_chart(img, d, left, right, fonts, subtitles, area,
                        pv_left=None, pv_right=None,
                        cons_left=None, cons_right=None,
                        cur_dt=None, cur_price=None, live_snapshot=None):
-    PRICE_MIN_CENT = 5
-    PRICE_MAX_CENT = 60
-
     X0,Y0,X1,Y1 = area
     W,H = X1-X0, Y1-Y0
     PW  = W/2
@@ -2452,8 +2449,16 @@ def draw_two_day_chart(img, d, left, right, fonts, subtitles, area,
     tr, vr = slots_to_15min(right)
     if not (vl or vr): return
 
-    vmin, vmax = PRICE_MIN_CENT, PRICE_MAX_CENT
-    sy_price = H/(vmax - vmin if vmax>vmin else 1)
+    prices = vl + vr
+    if cur_price is not None and math.isfinite(cur_price):
+        prices.append(cur_price)
+    low, high = min(prices), max(prices)
+    padding = max(1, (high - low) * 0.05)
+    # Ganze Cent-Schritte halten die Achsenbeschriftung auch bei Spitzen lesbar.
+    step = max(1, math.ceil((high - low + 2 * padding) / 10))
+    vmin = math.floor((low - padding) / step) * step
+    vmax = math.ceil((high + padding) / step) * step
+    sy_price = H / (vmax - vmin)
 
     def _price_to_y(val):
         clipped = max(vmin, min(vmax, val))
@@ -2493,8 +2498,7 @@ def draw_two_day_chart(img, d, left, right, fonts, subtitles, area,
     has_pv = any(_series_has_values(s) for s in (pv_sum_left, pv_sum_right))
 
     # Preis-Y-Ticks (nur innerhalb)
-    step = 5
-    yv = math.floor(vmin/step) * step
+    yv = vmin
     while yv <= vmax:
         yy = _price_to_y(yv)
         if Y0 < yy < Y1:
