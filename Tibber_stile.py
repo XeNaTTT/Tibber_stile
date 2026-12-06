@@ -5,6 +5,7 @@ import sys, os, math, json, requests, datetime as dt, sqlite3, logging
 from PIL import Image, ImageDraw, ImageFont, ImageChops
 import pandas as pd, numpy as np
 from urllib.parse import urlencode
+from collections import Counter
 import re
 from concurrent.futures import ThreadPoolExecutor
 from energy_chart_utils import (
@@ -77,6 +78,7 @@ WEATHER_ICON_FILES = {
     "nebel": "Nebel.c",
     "niesel": "niesel.c",
     "regen": "regen.c",
+    "schnee": "schnee_new.c",
     "gewitter": "gewitter.c",
     "gewitter_nacht": "gewitter_nacht.c",
     "windig": "windig.c",
@@ -91,6 +93,15 @@ WEATHER_PANEL_WIDTH = 176  # 22 %, preserving useful space for the charts
 WEATHER_PANEL_X = DISPLAY_WIDTH - WEATHER_PANEL_WIDTH
 MAIN_CONTENT_WIDTH = WEATHER_PANEL_X
 WEATHER_LOCATION = "Berlin"
+FALLBACK_WEATHER_COORDINATES = (52.516313, 13.377688)
+
+
+def weather_coordinates(config):
+    lat = _as_float_or_none(getattr(config, "LAT", None))
+    lon = _as_float_or_none(getattr(config, "LON", None))
+    if lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180:
+        return lat, lon, False
+    return (*FALLBACK_WEATHER_COORDINATES, True)
 JOKE_API_URL = "https://v2.jokeapi.dev/joke/Misc,Pun"
 JOKE_CACHE_FILE = os.path.join(PROJECT_DIR, "joke_cache.json")
 JOKE_MAX_CHARS = 140
@@ -343,7 +354,7 @@ def c_bitmap_to_image(data, w, h, invert=False, bitreverse=False):
     return img
 
 def resolve_weather_icon(weather_code, is_day, wind_speed=None):
-    """Resolve every WMO condition to one of the twelve installed icons."""
+    """Resolve a WMO condition to an installed icon."""
     try:
         code = int(weather_code)
     except (TypeError, ValueError):
@@ -351,9 +362,11 @@ def resolve_weather_icon(weather_code, is_day, wind_speed=None):
     night = is_day is False
     if code in (95, 96, 99):
         key = "gewitter_nacht" if night else "gewitter"
-    elif code in (51, 53, 55, 56, 57, 77):
+    elif meteo_bucket(code) == "snow":
+        key = "schnee"
+    elif code in (51, 53, 55, 56, 57):
         key = "niesel"
-    elif code in (61, 63, 65, 66, 67, 71, 73, 75, 80, 81, 82, 85, 86):
+    elif code in (61, 63, 65, 66, 67, 80, 81, 82):
         key = "regen"
     elif code in (45, 48):
         key = "nebel"
@@ -396,6 +409,8 @@ def fit_weather_icon(image, max_width, max_height):
 def _get_weather_icon_image(code, is_day, wind_speed=None, invert=False,
                             bitreverse=False):
     """Load the resolved icon, falling back only within the new icon set."""
+    if code is None:
+        return None
     requested = resolve_weather_icon(code, is_day, wind_speed)
     candidates = (requested, _fallback_weather_filename(is_day))
     for filename in dict.fromkeys(candidates):
@@ -1228,9 +1243,12 @@ def aggregate_weather_period(hourly_map, day, start_hour, end_hour, end_day_offs
                     if row.get("temperature") is not None]
     rain = [row.get("precipitation_probability") for row in rows
             if row.get("precipitation_probability") is not None]
+    coded_rows = [row for row in rows if row.get("code") is not None]
+    frequencies = Counter(meteo_bucket(row["code"]) for row in coded_rows)
     representative = max(
-        rows,
-        key=lambda row: weather_code_severity(row.get("code")),
+        coded_rows,
+        key=lambda row: (frequencies[meteo_bucket(row["code"])],
+                         weather_code_severity(row["code"])),
         default=None,
     )
     return {
@@ -2228,6 +2246,8 @@ def draw_current_weather_panel(draw, img, area, fonts, current_weather,
         icon_x = icon_area[0] + (icon_area[2] - icon_area[0] - fitted.width) // 2
         icon_y = icon_area[1] + (icon_area[3] - icon_area[1] - fitted.height) // 2
         img.paste(fitted, (icon_x, icon_y))
+    else:
+        _center_text(draw, icon_area, "?", fonts["panel_temperature"])
 
     temperature = weather.get("temperature")
     temperature_text = "--°" if temperature is None else f"{round(temperature)}°"
@@ -2302,6 +2322,9 @@ def draw_weather_dashboard(d, img, x, y, w, h, fonts, weather_days,
                 icon_x = int(cell_x + (cell_w - fitted.width) / 2)
                 icon_y = y + 61
                 img.paste(fitted, (icon_x, icon_y))
+            else:
+                _center_text(d, (cell_x, y + 61, cell_x + cell_w, y + 119),
+                             "?", fonts["temperature"])
             rain = ("-- %" if data["precipitation_probability"] is None
                     else f'{data["precipitation_probability"]} %')
             rain_w, _ = _text_size(d, rain, fonts["tiny"])
@@ -2745,9 +2768,10 @@ def main():
         fut_pi = executor.submit(tibber_priceinfo)
         fut_quarter = executor.submit(tibber_priceinfo_quarter_range)
         fut_consumption = executor.submit(tibber_consumption)
+        weather_lat, weather_lon, using_fallback_location = weather_coordinates(api_key)
         fut_weather = executor.submit(
             fetch_openmeteo_forecast,
-            getattr(api_key, "LAT", 0), getattr(api_key, "LON", 0),
+            weather_lat, weather_lon,
             True,
         )
         fut_live = executor.submit(fetch_and_store_live_snapshot)
@@ -2906,7 +2930,7 @@ def main():
 
     logging.info(
         "Wetterdaten via Open-Meteo (lat=%.4f, lon=%.4f): hourly entries=%d",
-        api_key.LAT, api_key.LON, len(hourly_map)
+        weather_lat, weather_lon, len(hourly_map)
     )
     if weather_model:
         logging.info("Weather model: %s", weather_model)
@@ -3018,6 +3042,10 @@ def main():
 
     footer = dt.datetime.now(LOCAL_TZ).strftime("Update: %H:%M %d.%m.%Y")
     d.text((10, h-10), footer, font=fonts['tiny'], fill=0)
+    if using_fallback_location:
+        footer_width, _ = _text_size(d, footer, fonts["tiny"])
+        d.text((22 + footer_width, h-14), "LAT/LON prüfen: Ersatzstandort aktiv",
+               font=fonts["tiny"], fill=0)
 
     epd.display(epd.getbuffer(img))
     epd.sleep()

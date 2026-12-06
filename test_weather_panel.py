@@ -97,8 +97,9 @@ class CurrentWeatherTests(unittest.TestCase):
             ((2, True), "Wolkig.c"), ((2, False), "wolkig_nachts.c"),
             ((3, True), "Wolkig.c"), ((3, False), "bewoelkt_nacht.c"),
             ((45, True), "Nebel.c"), ((51, True), "niesel.c"),
-            ((61, True), "regen.c"), ((71, True), "regen.c"),
-            ((77, False), "niesel.c"), ((95, True), "gewitter.c"),
+            ((61, True), "regen.c"), ((71, True), "schnee_new.c"),
+            ((77, False), "schnee_new.c"), ((86, False), "schnee_new.c"),
+            ((95, True), "gewitter.c"),
             ((95, False), "gewitter_nacht.c"),
             ((1234, True), "Wolkig.c"), ((1234, False), "wolkig_nachts.c"),
         )
@@ -112,13 +113,26 @@ class CurrentWeatherTests(unittest.TestCase):
         self.assertEqual("regen.c", dashboard.resolve_weather_icon(61, True, 80))
         self.assertEqual("Nebel.c", dashboard.resolve_weather_icon(45, True, 80))
 
-    def test_all_twelve_assets_parse(self):
-        self.assertEqual(12, len(dashboard.WEATHER_ICON_FILES))
+    def test_period_icon_uses_most_frequent_condition(self):
+        day = dt.date(2026, 12, 6)
+        for codes, expected in [([51, 45, 48, 45, 48, 45], 45),
+                                ([3, 3, 71, 73], 71)]:
+            with self.subTest(codes=codes):
+                hourly = {
+                    dt.datetime.combine(day, dt.time(hour), dashboard.LOCAL_TZ):
+                        {"code": code, "is_day": True}
+                    for hour, code in enumerate(codes, start=6)
+                }
+                period = dashboard.aggregate_weather_period(hourly, day, 6, 12)
+                self.assertEqual(expected, period["code"])
+
+    def test_all_weather_assets_parse(self):
         for filename in dashboard.WEATHER_ICON_FILES.values():
             with self.subTest(filename=filename):
                 data, width, height, _ = dashboard.load_c_bitmap(
                     os.path.join(dashboard.WEATHER_ICON_DIR, filename))
-                self.assertEqual((220, 220), (width, height))
+                expected = (90, 81) if filename == "schnee_new.c" else (220, 220)
+                self.assertEqual(expected, (width, height))
                 self.assertTrue(data)
 
     def test_missing_icon_falls_back_then_renders_nothing(self):
